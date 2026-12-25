@@ -1,0 +1,5 @@
+{
+  "name": "HACHIHI Remote",
+  "description": "Điều khiển Smart TV và TV Box trong mạng LAN (Android TV Remote v2, TCL Legacy, Google Cast), quét thiết bị, phát media, lịch hẹn giờ và khóa trẻ em.",
+  "requestFramePermissions": []
+}

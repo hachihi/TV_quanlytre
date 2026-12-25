@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">HACHIHI Remote</string>
+    <string name="cd_app_logo">HACHIHI Smart Remote logo</string>
+    <string name="cd_power">Nguồn / Power</string>
+    <string name="cd_back">Quay lại / Back</string>
+    <string name="cd_home">Trang chủ / Home</string>
+    <string name="cd_menu">Menu</string>
+    <string name="cd_settings">Cài đặt / Settings</string>
+    <string name="cd_dpad_up">Lên / Up</string>
+    <string name="cd_dpad_down">Xuống / Down</string>
+    <string name="cd_dpad_left">Trái / Left</string>
+    <string name="cd_dpad_right">Phải / Right</string>
+    <string name="cd_dpad_ok">OK</string>
+    <string name="cd_vol_up">Tăng âm / Volume Up</string>
+    <string name="cd_vol_down">Giảm âm / Volume Down</string>
+    <string name="cd_ch_up">Kênh + / Channel Up</string>
+    <string name="cd_ch_down">Kênh − / Channel Down</string>
+    <string name="cd_mute">Tắt tiếng / Mute</string>
+    <string name="cd_mic">Nói lệnh giọng nói / Voice command</string>
+    <string name="cd_touchpad">Bàn vuốt / Touchpad</string>
+    <string name="cd_fullscreen">Toàn màn hình / Full screen</string>
+    <string name="cd_theme">Giao diện / Theme</string>
+    <string name="cd_nav_remote">Điều khiển / Remote</string>
+    <string name="cd_nav_devices">Thiết bị / Devices</string>
+    <string name="cd_nav_media">Phát / Media</string>
+    <string name="cd_nav_schedules">Lịch hẹn / Schedules</string>
+    <string name="cd_nav_settings">Cài đặt / Settings</string>
+</resources>
