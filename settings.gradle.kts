@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HACHIHI Remote"
+rootProject.name = "Giờ TV Gia Đình"
 include(":app")

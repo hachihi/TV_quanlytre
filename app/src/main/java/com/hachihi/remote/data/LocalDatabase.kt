@@ -739,4 +739,309 @@ class LocalDatabase(private val context: Context) : SQLiteOpenHelper(context, "h
 
         "Đã khôi phục $importedDevices thiết bị, $importedSchedules lịch hẹn (ghép nối lại TV để bảo mật Keystore)"
     }
+
+    // ---- Family TV Timer: Child Profiles ----
+    fun getChildProfiles(): List<ChildProfile> {
+        val raw = prefs.getString("family_child_profiles", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val ttObj = o.optJSONObject("timetable")
+                val timetable = mutableMapOf<Int, String>()
+                if (ttObj != null) {
+                    ttObj.keys().forEach { k ->
+                        k.toIntOrNull()?.let { dayIdx ->
+                            val v = ttObj.optString(k, "").trim()
+                            if (v.isNotEmpty()) timetable[dayIdx] = v
+                        }
+                    }
+                }
+                ChildProfile(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    name = o.optString("name", "Bé").ifBlank { "Bé" },
+                    avatarId = o.optString("avatarId", "bunny"),
+                    accentColorHex = o.optString("accentColorHex", "#FF9F68"),
+                    isManuallyLocked = o.optBoolean("isManuallyLocked", false),
+                    customMessage = o.optString("customMessage", ""),
+                    dailyLimitMinutes = o.optInt("dailyLimitMinutes", 90).coerceIn(15, 360),
+                    timetable = timetable
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveChildProfiles(profiles: List<ChildProfile>) {
+        val arr = JSONArray()
+        profiles.forEach { p ->
+            val ttObj = JSONObject()
+            p.timetable.forEach { (k, v) ->
+                if (v.isNotBlank()) ttObj.put(k.toString(), v.trim().take(180))
+            }
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name.trim().ifEmpty { "Bé" }.take(30))
+                put("avatarId", p.avatarId)
+                put("accentColorHex", p.accentColorHex)
+                put("isManuallyLocked", p.isManuallyLocked)
+                put("customMessage", p.customMessage.trim().take(240))
+                put("dailyLimitMinutes", p.dailyLimitMinutes.coerceIn(15, 360))
+                put("timetable", ttObj)
+            })
+        }
+        prefs.edit().putString("family_child_profiles", arr.toString()).apply()
+    }
+
+    // ---- Family TV Timer: Daily Watched Seconds (auto-resets each calendar day) ----
+    fun getTodayWatchedSeconds(): Map<String, Int> {
+        val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val savedDate = prefs.getString("family_watched_date", "")
+        if (savedDate != todayKey) {
+            return emptyMap()
+        }
+        val raw = prefs.getString("family_watched_map", "{}") ?: "{}"
+        return try {
+            val o = JSONObject(raw)
+            val out = mutableMapOf<String, Int>()
+            o.keys().forEach { k -> out[k] = o.optInt(k, 0).coerceAtLeast(0) }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun saveTodayWatchedSeconds(map: Map<String, Int>) {
+        val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v.coerceAtLeast(0)) }
+        prefs.edit()
+            .putString("family_watched_date", todayKey)
+            .putString("family_watched_map", o.toString())
+            .apply()
+    }
+
+    // ---- Family TV Timer: Viewing Slots ----
+    fun getViewingSlots(): List<ViewingSlot> {
+        val raw = prefs.getString("family_viewing_slots", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val targetArr = o.optJSONArray("targets") ?: JSONArray()
+                ViewingSlot(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    childId = o.optString("childId", ""),
+                    kidName = o.optString("kidName", "Bé").ifBlank { "Bé" },
+                    label = o.optString("label", "Giờ xem TV"),
+                    startTime = o.optString("startTime", "17:00"),
+                    endTime = o.optString("endTime", "17:45"),
+                    days = o.optString("days", "01234"),
+                    enabled = o.optBoolean("enabled", true),
+                    customMessage = o.optString("customMessage", ""),
+                    targetDeviceIds = (0 until targetArr.length()).map { targetArr.getInt(it) }
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveViewingSlots(slots: List<ViewingSlot>) {
+        val arr = JSONArray()
+        slots.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("childId", s.childId)
+                put("kidName", s.kidName.trim().ifEmpty { "Bé" }.take(30))
+                put("label", s.label.trim().take(50))
+                put("startTime", s.startTime.take(5))
+                put("endTime", s.endTime.take(5))
+                put("days", s.days.filter { it in '0'..'6' })
+                put("enabled", s.enabled)
+                put("customMessage", s.customMessage.trim().take(240))
+                put("targets", JSONArray(s.targetDeviceIds))
+            })
+        }
+        prefs.edit().putString("family_viewing_slots", arr.toString()).apply()
+    }
+
+    // ---- Family TV Timer: Settings ----
+    fun getFamilySettings(): FamilyTimerSettings {
+        val raw = prefs.getString("family_settings_json", null) ?: return FamilyTimerSettings()
+        return try {
+            val o = JSONObject(raw)
+            FamilyTimerSettings(
+                warnBeforeMinutes = o.optInt("warnBeforeMinutes", 5).coerceIn(1, 15),
+                warnOneMinuteEnabled = o.optBoolean("warnOneMinuteEnabled", true),
+                chimeEnabled = o.optBoolean("chimeEnabled", true),
+                autoPowerOff = o.optBoolean("autoPowerOff", true),
+                messageTemplate = o.optString(
+                    "messageTemplate",
+                    FamilyTimerSettings.DEFAULT_MESSAGE_TEMPLATE
+                ).ifBlank { FamilyTimerSettings.DEFAULT_MESSAGE_TEMPLATE },
+                nextSlotTemplate = o.optString(
+                    "nextSlotTemplate",
+                    FamilyTimerSettings.DEFAULT_NEXT_SLOT_TEMPLATE
+                ).ifBlank { FamilyTimerSettings.DEFAULT_NEXT_SLOT_TEMPLATE },
+                parentsWatchingMode = o.optBoolean("parentsWatchingMode", false)
+            )
+        } catch (_: Exception) {
+            FamilyTimerSettings()
+        }
+    }
+
+    fun saveFamilySettings(s: FamilyTimerSettings) {
+        val obj = JSONObject().apply {
+            put("warnBeforeMinutes", s.warnBeforeMinutes.coerceIn(1, 15))
+            put("warnOneMinuteEnabled", s.warnOneMinuteEnabled)
+            put("chimeEnabled", s.chimeEnabled)
+            put("autoPowerOff", s.autoPowerOff)
+            put("messageTemplate", s.messageTemplate.trim().take(240))
+            put("nextSlotTemplate", s.nextSlotTemplate.trim().take(240))
+            put("parentsWatchingMode", s.parentsWatchingMode)
+        }
+        prefs.edit().putString("family_settings_json", obj.toString()).apply()
+    }
+
+    // ---- Family TV Timer: Extension (+10 min) ----
+    fun getExtensionUntilMillis(): Long = prefs.getLong("family_ext_until", 0L)
+    fun getExtensionStartMillis(): Long = prefs.getLong("family_ext_start", 0L)
+    fun getExtensionKidName(): String = prefs.getString("family_ext_kid", "").orEmpty()
+    fun getExtensionChildId(): String = prefs.getString("family_ext_child_id", "").orEmpty()
+
+    fun setExtension(untilMillis: Long, startMillis: Long, kidName: String, childId: String = "") {
+        prefs.edit()
+            .putLong("family_ext_until", untilMillis)
+            .putLong("family_ext_start", startMillis)
+            .putString("family_ext_kid", kidName.trim().take(30))
+            .putString("family_ext_child_id", childId)
+            .apply()
+    }
+
+    fun clearExtension() {
+        prefs.edit()
+            .remove("family_ext_until")
+            .remove("family_ext_start")
+            .remove("family_ext_kid")
+            .remove("family_ext_child_id")
+            .apply()
+    }
+
+    // ---- Family TV Timer: Deduplication stamps for background alarms ----
+    fun hasStampFired(key: String, stamp: String): Boolean =
+        prefs.getString("family_stamp_$key", "") == stamp
+
+    fun markStampFired(key: String, stamp: String) {
+        prefs.edit().putString("family_stamp_$key", stamp).apply()
+    }
+
+    // ---- Family TV Timer: Pending "Hết giờ rồi!" Event ----
+    fun setPendingTimeUpEvent(event: PendingTimeUpEvent) {
+        val obj = JSONObject().apply {
+            put("stamp", event.stamp)
+            put("childId", event.childId)
+            put("kidName", event.kidName)
+            put("title", event.title)
+            put("message", event.message)
+            put("nextSlotText", event.nextSlotText)
+            put("tvStatusNote", event.tvStatusNote)
+            put("isManualLock", event.isManualLock)
+            put("timetableTitle", event.timetableTitle)
+            put("timetableSubjects", event.timetableSubjects)
+        }
+        prefs.edit().putString("family_pending_timeup", obj.toString()).apply()
+    }
+
+    fun getPendingTimeUpEvent(): PendingTimeUpEvent? {
+        val raw = prefs.getString("family_pending_timeup", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            PendingTimeUpEvent(
+                stamp = o.optString("stamp", ""),
+                childId = o.optString("childId", ""),
+                kidName = o.optString("kidName", "Bé"),
+                title = o.optString("title", "Hết giờ xem rồi!"),
+                message = o.optString("message", ""),
+                nextSlotText = o.optString("nextSlotText", ""),
+                tvStatusNote = o.optString("tvStatusNote", ""),
+                isManualLock = o.optBoolean("isManualLock", false),
+                timetableTitle = o.optString("timetableTitle", ""),
+                timetableSubjects = o.optString("timetableSubjects", "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun clearPendingTimeUpEvent() {
+        prefs.edit().remove("family_pending_timeup").apply()
+    }
+
+    // ---- Simplified 4-digit Parent PIN helpers (uses PBKDF2-HMAC-SHA256) ----
+    fun hasParentPin(): Boolean {
+        val raw = prefs.getString("parental_lock", null) ?: return false
+        return try {
+            JSONObject(raw).optString("hash", "").isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun verifyParentPin(pin: String): Result<Boolean> {
+        if (!hasParentPin()) return Result.success(true)
+        if (!Regex("^\\d{4}$").matches(pin)) {
+            return Result.failure(IllegalArgumentException("Mã PIN gồm đúng 4 chữ số"))
+        }
+        if (System.currentTimeMillis() < pinLockoutUntilMillis) {
+            return Result.failure(IllegalStateException("Nhập sai nhiều lần, vui lòng chờ 1 phút"))
+        }
+        val existingRaw = prefs.getString("parental_lock", null) ?: return Result.success(true)
+        val o = JSONObject(existingRaw)
+        val saltHex = o.optString("salt", "")
+        val savedHash = o.optString("hash", "")
+        val computed = hashPin(pin, saltHex)
+        return if (MessageDigest.isEqual(computed.toByteArray(), savedHash.toByteArray())) {
+            wrongPinAttempts = 0
+            Result.success(true)
+        } else {
+            wrongPinAttempts++
+            if (wrongPinAttempts >= 5) {
+                wrongPinAttempts = 0
+                pinLockoutUntilMillis = System.currentTimeMillis() + 60_000L
+            }
+            Result.failure(SecurityException("Mã PIN chưa đúng, ba mẹ thử lại nhé"))
+        }
+    }
+
+    fun setOrChangeParentPin(oldPin: String?, newPin: String): Result<Unit> {
+        if (!Regex("^\\d{4}$").matches(newPin)) {
+            return Result.failure(IllegalArgumentException("Mã PIN cần đúng 4 chữ số"))
+        }
+        if (hasParentPin()) {
+            val check = verifyParentPin(oldPin.orEmpty())
+            if (check.isFailure) return Result.failure(check.exceptionOrNull()!!)
+        }
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val hash = hashPin(newPin, saltHex)
+        val existing = prefs.getString("parental_lock", null)?.let {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        } ?: JSONObject()
+        existing.put("salt", saltHex)
+        existing.put("hash", hash)
+        prefs.edit().putString("parental_lock", existing.toString()).apply()
+        wrongPinAttempts = 0
+        return Result.success(Unit)
+    }
+
+    fun clearParentPin(currentPin: String): Result<Unit> {
+        val check = verifyParentPin(currentPin)
+        if (check.isFailure) return Result.failure(check.exceptionOrNull()!!)
+        prefs.edit().remove("parental_lock").apply()
+        return Result.success(Unit)
+    }
 }
+

@@ -2,108 +2,98 @@ package com.hachihi.remote.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Day Theme (crisp blue & white — v2.4.4 signature)
-val DayPrimary = Color(0xFF0A5FC9)
-val DayOnPrimary = Color(0xFFFFFFFF)
-val DayPrimaryContainer = Color(0xFFDCECFF)
-val DayOnPrimaryContainer = Color(0xFF0B4C99)
-val DayBackground = Color(0xFFE8F2FF)
-val DaySurface = Color(0xFFFFFFFF)
-val DaySurfaceVariant = Color(0xFFEEF6FF)
-val DayOnSurface = Color(0xFF16365E)
-val DayOnSurfaceVariant = Color(0xFF4B6688)
-val DayOutline = Color(0xFFC9DEF7)
-val DaySecondary = Color(0xFF0E7A6E)
-val DaySecondaryContainer = Color(0xFFD3E9FF)
-val DayOnSecondaryContainer = Color(0xFF084A94)
-val DaySurfaceContainer = Color(0xFFF3F8FF)
+// Soft Pastel / Cozy Home Palette (Strictly warm, zero tech dark mode)
+val CozyWarmCream = Color(0xFFFFF9F0)       // Nền chính (Background)
+val CozyMilkWhite = Color(0xFFFFFFFF)       // Thẻ nội dung (Surface/Card)
+val CozyCreamSurface = Color(0xFFFFF2E2)    // Nền phụ ấm nhẹ (SurfaceVariant)
+val CozyOutline = Color(0xFFF0E3D3)         // Viền mềm mại
 
-// Night Theme (deep navy premium dark)
-val NightPrimary = Color(0xFF60A5FA)
-val NightOnPrimary = Color(0xFF082047)
-val NightPrimaryContainer = Color(0xFF1E3A6D)
-val NightOnPrimaryContainer = Color(0xFFDBEAFE)
-val NightBackground = Color(0xFF0A1226)
-val NightSurface = Color(0xFF121D38)
-val NightSurfaceVariant = Color(0xFF1D2B4D)
-val NightOnSurface = Color(0xFFE8EDF5)
-val NightOnSurfaceVariant = Color(0xFFAABBD6)
-val NightOutline = Color(0xFF304261)
-val NightSecondary = Color(0xFF34D399)
-val NightSecondaryContainer = Color(0xFF1B3660)
-val NightOnSecondaryContainer = Color(0xFFBFDBFE)
-val NightSurfaceContainer = Color(0xFF15223F)
+val WarmApricot = Color(0xFFFF9F68)         // Màu chính (Primary)
+val WarmApricotSoft = Color(0xFFFFE5D4)     // Container cam đào nhạt
+val WarmApricotPressed = Color(0xFFF38B50)
 
-// Dawn Theme (fresh teal)
-val DawnPrimary = Color(0xFF0B7F73)
-val DawnOnPrimary = Color(0xFFFFFFFF)
-val DawnPrimaryContainer = Color(0xFFC9F2EC)
-val DawnOnPrimaryContainer = Color(0xFF064C44)
-val DawnBackground = Color(0xFFE6F7F4)
-val DawnSurface = Color(0xFFFFFFFF)
-val DawnSurfaceVariant = Color(0xFFEDF9F7)
-val DawnOnSurface = Color(0xFF133A35)
-val DawnOnSurfaceVariant = Color(0xFF376D65)
-val DawnOutline = Color(0xFFC8E1DC)
-val DawnSecondaryContainer = Color(0xFFC9F2EC)
-val DawnOnSecondaryContainer = Color(0xFF064C44)
-val DawnSurfaceContainer = Color(0xFFF1FBF9)
+val SageGreen = Color(0xFF7BC47F)           // Đang trong giờ xem (Secondary)
+val SageGreenSoft = Color(0xFFE3F5E4)       // Container xanh bơ dịu
 
-// Dusk Theme (calm lavender)
-val DuskPrimary = Color(0xFF6D52A8)
-val DuskOnPrimary = Color(0xFFFFFFFF)
-val DuskPrimaryContainer = Color(0xFFE6DCF7)
-val DuskOnPrimaryContainer = Color(0xFF3D296B)
-val DuskBackground = Color(0xFFF2EEFC)
-val DuskSurface = Color(0xFFFFFFFF)
-val DuskSurfaceVariant = Color(0xFFF6F3FD)
-val DuskOnSurface = Color(0xFF281E42)
-val DuskOnSurfaceVariant = Color(0xFF62547D)
-val DuskOutline = Color(0xFFDFD6EF)
-val DuskSecondaryContainer = Color(0xFFE6DCF7)
-val DuskOnSecondaryContainer = Color(0xFF3D296B)
-val DuskSurfaceContainer = Color(0xFFF8F5FE)
+val SoftHoney = Color(0xFFFFD166)           // Sắp hết giờ < 5 phút (Warning)
+val SoftHoneySoft = Color(0xFFFFF3CC)       // Badge vàng mật ong nhạt
+val SoftHoneyText = Color(0xFF6B4E00)
 
-// Status semantic colors
-val StatusConnected = Color(0xFF15803D)
-val StatusConnecting = Color(0xFFB45309)
-val StatusPairing = Color(0xFFC2410C)
-val StatusError = Color(0xFFB91C1C)
-val StatusCast = Color(0xFF1D4ED8)
-val StatusUnknown = Color(0xFF64748B)
-val StatusGoodBg = Color(0xFFD1FAE5)
-val StatusGoodText = Color(0xFF065F46)
-val StatusBadBg = Color(0xFFFEE2E2)
-val StatusBadText = Color(0xFF991B1B)
-val StarGold = Color(0xFFE5A300)
+val SoftIndigo = Color(0xFF7A86CB)          // Hết giờ / TV đi ngủ
+val SoftIndigoTop = Color(0xFF8C97D6)       // Đỉnh bầu trời sao
+val SoftIndigoMid = Color(0xFFC8C5E4)       // Giữa hoàng hôn pastel
+val SoftIndigoSoft = Color(0xFFE9ECFA)      // Container tím nhạt dịu
 
-// Remote chassis colors — high contrast >= 4.5:1 for all keys & labels
-val RemoteBlackBodyTop = Color(0xFF28313E)
-val RemoteBlackBodyBottom = Color(0xFF1A212B)
-val RemoteBlackBorderLight = Color(0xFF475569)
-val RemoteBlackBorderDark = Color(0xFF4B6488)
-val RemoteBlackButton = Color(0xFF323C4B)
-val RemoteBlackButtonBorder = Color(0xFF4A576B)
-val RemoteBlackRing = Color(0xFF2B3442)
-val RemoteBlackRingBorder = Color(0xFF475569)
-val RemoteBlackOk = Color(0xFF3F4C5F)
-val RemoteBlackOkBorder = Color(0xFF64748B)
-val RemoteBlackRocker = Color(0xFF2B3442)
-val RemoteBlackRockerBorder = Color(0xFF475569)
-val RemoteBlackPower = Color(0xFFD93843)
-val RemoteActiveAccent = Color(0xFF0284C7)
+val TextEspresso = Color(0xFF3D352E)        // Chữ chính (thay đen tuyền)
+val TextTaupe = Color(0xFF8C7E75)           // Chữ phụ
 
-val RemoteGreyBodyTop = Color(0xFF9AA2AE)
-val RemoteGreyBodyBottom = Color(0xFF7D8693)
-val RemoteGreyButton = Color(0xFF1E242D)
-val RemoteGreyRing = Color(0xFFF8FAFC)
-val RemoteGreyRingIcon = Color(0xFF1E293B)
-val RemoteGreyOk = Color(0xFF1E242D)
-val RemoteGreyRocker = Color(0xFF2C3440)
-val RemoteGreyPower = Color(0xFFD93843)
+// Compatibility aliases mapped to warm pastel tones so existing files compile seamlessly
+val DayPrimary = WarmApricot
+val DayOnPrimary = TextEspresso
+val DayPrimaryContainer = WarmApricotSoft
+val DayOnPrimaryContainer = TextEspresso
+val DayBackground = CozyWarmCream
+val DaySurface = CozyMilkWhite
+val DaySurfaceVariant = CozyCreamSurface
+val DayOnSurface = TextEspresso
+val DayOnSurfaceVariant = TextTaupe
+val DayOutline = CozyOutline
+val DaySecondary = SageGreen
+val DaySecondaryContainer = SageGreenSoft
+val DayOnSecondaryContainer = Color(0xFF235227)
+val DayTertiary = SoftIndigo
+val DayTertiaryContainer = SoftIndigoSoft
+val DayOnTertiaryContainer = Color(0xFF2B3469)
+val DaySurfaceContainer = Color(0xFFFFF5E8)
 
-// TCL color keys
-val TclRed = Color(0xFFD32F2F)
-val TclGreen = Color(0xFF2E9D4B)
-val TclYellow = Color(0xFFE6B800)
-val TclBlue = Color(0xFF1E6FD9)
+// Cozy warm aliases for helper components
+val WarmYellow = SoftHoney
+val WarmYellowSoft = SoftHoneySoft
+val WarmPeach = WarmApricot
+val WarmCoral = Color(0xFFE87A64)
+val WarmSage = SageGreen
+val WarmSky = SoftIndigo
+val BedtimeTwilightTop = SoftIndigoTop
+val BedtimeTwilightBottom = SoftIndigoMid
+
+// Legacy semantic tokens (for untouched drivers / legacy screens)
+val StatusConnected = Color(0xFF5FA864)
+val StatusConnecting = Color(0xFFD99B26)
+val StatusPairing = Color(0xFFE07A3D)
+val StatusError = Color(0xFFD16052)
+val StatusCast = SoftIndigo
+val StatusUnknown = TextTaupe
+val StatusGoodBg = SageGreenSoft
+val StatusGoodText = Color(0xFF235227)
+val StatusBadBg = Color(0xFFFCE2DE)
+val StatusBadText = Color(0xFF8C3128)
+val StarGold = SoftHoney
+
+val RemoteBlackBodyTop = Color(0xFF4A4038)
+val RemoteBlackBodyBottom = Color(0xFF3D352E)
+val RemoteBlackBorderLight = Color(0xFF695B50)
+val RemoteBlackBorderDark = Color(0xFF5B4E44)
+val RemoteBlackButton = Color(0xFF5C5046)
+val RemoteBlackButtonBorder = Color(0xFF736459)
+val RemoteBlackRing = Color(0xFF52473E)
+val RemoteBlackRingBorder = Color(0xFF6D5E53)
+val RemoteBlackOk = Color(0xFF6E5E52)
+val RemoteBlackOkBorder = Color(0xFF8C7E75)
+val RemoteBlackRocker = Color(0xFF52473E)
+val RemoteBlackRockerBorder = Color(0xFF6D5E53)
+val RemoteBlackPower = WarmCoral
+val RemoteActiveAccent = WarmApricot
+
+val RemoteGreyBodyTop = Color(0xFFD9CCC0)
+val RemoteGreyBodyBottom = Color(0xFFC7B8AA)
+val RemoteGreyButton = TextEspresso
+val RemoteGreyRing = CozyWarmCream
+val RemoteGreyRingIcon = TextEspresso
+val RemoteGreyOk = TextEspresso
+val RemoteGreyRocker = Color(0xFF52473E)
+val RemoteGreyPower = WarmCoral
+
+val TclRed = WarmCoral
+val TclGreen = SageGreen
+val TclYellow = SoftHoney
+val TclBlue = SoftIndigo

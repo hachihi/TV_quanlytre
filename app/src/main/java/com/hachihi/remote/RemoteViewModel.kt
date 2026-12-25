@@ -32,15 +32,28 @@ import com.hachihi.remote.data.ScheduleEntry
 import com.hachihi.remote.data.Strings
 import com.hachihi.remote.data.TclDiagnosticReport
 import com.hachihi.remote.data.TclKeyStatus
+import com.hachihi.remote.data.ActiveSlotStatus
+import com.hachihi.remote.data.ChildLiveStatus
+import com.hachihi.remote.data.ChildProfile
+import com.hachihi.remote.data.FamilyTimerSettings
+import com.hachihi.remote.data.PendingTimeUpEvent
 import com.hachihi.remote.data.ThemeMode
 import com.hachihi.remote.data.TvDevice
+import com.hachihi.remote.data.TvBoardEvent
+import com.hachihi.remote.data.ViewingSlot
 import com.hachihi.remote.network.AndroidTvRemoteClient
 import com.hachihi.remote.network.CastForegroundService
 import com.hachihi.remote.network.CastMediaClient
 import com.hachihi.remote.network.LanDiscoveryEngine
 import com.hachihi.remote.network.LocalMediaServer
 import com.hachihi.remote.network.TclLegacyDriver
+import com.hachihi.remote.network.TvBoardCardRenderer
+import com.hachihi.remote.scheduling.FamilyAlarmType
+import com.hachihi.remote.scheduling.FamilyNotifier
+import com.hachihi.remote.scheduling.FriendlyAppAndTimetable
+import com.hachihi.remote.scheduling.GentleChimePlayer
 import com.hachihi.remote.scheduling.ScheduleAlarmHelper
+import com.hachihi.remote.scheduling.ViewingScheduleCalc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -102,7 +115,20 @@ data class MainUiState(
     val tclKeyStatuses: List<TclKeyStatus> = emptyList(),
     val tclDiagReport: TclDiagnosticReport? = null,
     val tclLabOutput: String = "",
-    val tclDiagBusy: Boolean = false
+    val tclDiagBusy: Boolean = false,
+    // Family TV Timer
+    val childProfiles: List<ChildProfile> = emptyList(),
+    val childStatuses: Map<String, ChildLiveStatus> = emptyMap(),
+    val selectedChildId: String = "all",
+    val viewingSlots: List<ViewingSlot> = emptyList(),
+    val familySettings: FamilyTimerSettings = FamilyTimerSettings(),
+    val activeSlotStatus: ActiveSlotStatus = ActiveSlotStatus(),
+    val pendingTimeUpEvent: PendingTimeUpEvent? = null,
+    val activeTvBoardEvent: TvBoardEvent? = null,
+    val dailyWatchedSeconds: Map<String, Int> = emptyMap(),
+    val hasParentPin: Boolean = false,
+    val pinUnlockedUntilMillis: Long = 0L,
+    val pinSessionSecondsLeft: Int = 0
 )
 
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
@@ -147,6 +173,56 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
         val tclFirst = devices.firstOrNull { it.mode == DeviceMode.TCL }?.id
 
+        var profiles = db.getChildProfiles()
+        var slots = db.getViewingSlots()
+        // Auto-migrate legacy slots without childId into matching child profiles
+        if (slots.any { it.childId.isEmpty() }) {
+            val mutProfiles = profiles.toMutableList()
+            val updatedSlots = slots.map { slot ->
+                if (slot.childId.isNotEmpty()) slot
+                else {
+                    val existing = mutProfiles.firstOrNull { it.name.equals(slot.kidName, ignoreCase = true) }
+                    val child = existing ?: ChildProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = slot.kidName.ifBlank { "Bé" },
+                        avatarId = ChildProfile.AVATAR_IDS[mutProfiles.size % ChildProfile.AVATAR_IDS.size],
+                        accentColorHex = ChildProfile.ACCENT_HEX_OPTIONS[mutProfiles.size % ChildProfile.ACCENT_HEX_OPTIONS.size]
+                    ).also { mutProfiles.add(it) }
+                    slot.copy(childId = child.id)
+                }
+            }
+            profiles = mutProfiles
+            slots = updatedSlots
+            db.saveChildProfiles(profiles)
+            db.saveViewingSlots(slots)
+        }
+
+        val fSettings = db.getFamilySettings()
+        val now = System.currentTimeMillis()
+        val extStart = db.getExtensionStartMillis()
+        val extUntil = db.getExtensionUntilMillis()
+        val extKid = db.getExtensionKidName()
+        val extChildId = db.getExtensionChildId()
+        val watchedMap = db.getTodayWatchedSeconds()
+        val childMap = profiles.associate { c ->
+            val st = ViewingScheduleCalc.computeChildStatus(c, slots, fSettings, now, extChildId, extUntil)
+            c.id to st.copy(
+                watchedSecondsToday = watchedMap[c.id] ?: 0,
+                dailyLimitMinutes = c.dailyLimitMinutes
+            )
+        }
+        val slotStatus = ViewingScheduleCalc.computeStatus(
+            slots = slots,
+            children = profiles,
+            selectedChildId = "all",
+            settings = fSettings,
+            nowMillis = now,
+            extensionStartMillis = extStart,
+            extensionUntilMillis = extUntil,
+            extensionKidName = extKid,
+            extensionChildId = extChildId
+        )
+
         _uiState.update {
             it.copy(
                 prefs = prefs.copy(selectedIds = validSel),
@@ -162,14 +238,25 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 localNetworks = localNets,
                 suggestedRanges = suggested,
                 primaryLocalIp = LanUtils.getPrimaryLocalIp().orEmpty(),
-                tclSelectedDeviceId = tclFirst
+                tclSelectedDeviceId = tclFirst,
+                childProfiles = profiles,
+                childStatuses = childMap,
+                dailyWatchedSeconds = watchedMap,
+                viewingSlots = slots,
+                familySettings = fSettings,
+                activeSlotStatus = slotStatus,
+                pendingTimeUpEvent = db.getPendingTimeUpEvent(),
+                hasParentPin = db.hasParentPin()
             )
         }
         if (tclFirst != null) loadTclKeys(tclFirst)
     }
 
+    private var lastObservedActiveEndKey: String = ""
+    private var watchedFlushCounter: Int = 0
+
     private fun startBackgroundLoops() {
-        // Live sleep countdown + parental lock refresh every 1s
+        // Live sleep countdown + Family TV Timer countdown + warning/time-up checks every 1s
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
@@ -177,21 +264,153 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 val timers = sleepDeadlines.mapValues { ((it.value - now) / 1000L).toInt().coerceAtLeast(0) }
                     .filterValues { it > 0 }
                 val lock = db.getParentalLockState()
-                _uiState.update { it.copy(sleepTimersSeconds = timers, parentalLock = lock) }
+                val curState = _uiState.value
+                val slots = curState.viewingSlots
+                val profiles = curState.childProfiles
+                val settings = curState.familySettings
+                val extStart = db.getExtensionStartMillis()
+                val extUntil = db.getExtensionUntilMillis()
+                val extKid = db.getExtensionKidName()
+                val extChildId = db.getExtensionChildId()
+
+                var watchedMap = curState.dailyWatchedSeconds
+                // Reset watched map automatically at midnight
+                if (watchedFlushCounter == 0 && watchedMap.isNotEmpty() && db.getTodayWatchedSeconds().isEmpty()) {
+                    watchedMap = emptyMap()
+                }
+                val childMapBase = profiles.associate { c ->
+                    c.id to ViewingScheduleCalc.computeChildStatus(c, slots, settings, now, extChildId, extUntil)
+                }
+                val status = ViewingScheduleCalc.computeStatus(
+                    slots = slots,
+                    children = profiles,
+                    selectedChildId = curState.selectedChildId,
+                    settings = settings,
+                    nowMillis = now,
+                    extensionStartMillis = extStart,
+                    extensionUntilMillis = extUntil,
+                    extensionKidName = extKid,
+                    extensionChildId = extChildId
+                )
+
+                // Check active window globally so warnings & time-up fire regardless of selected tab/chip
+                val globalStatus = if (curState.selectedChildId == "all") status else {
+                    ViewingScheduleCalc.computeStatus(
+                        slots = slots,
+                        children = profiles,
+                        selectedChildId = "all",
+                        settings = settings,
+                        nowMillis = now,
+                        extensionStartMillis = extStart,
+                        extensionUntilMillis = extUntil,
+                        extensionKidName = extKid,
+                        extensionChildId = extChildId
+                    )
+                }
+
+                // Count daily watched seconds when NOT in Parents Watching mode and a viewing session is active
+                val primaryDev = curState.devices.firstOrNull { it.id in curState.prefs.selectedIds }
+                    ?: curState.devices.firstOrNull()
+                val tvConfirmedOn = primaryDev?.isOn == true &&
+                    (primaryDev.state == ConnectionState.CONNECTED || primaryDev.state == ConnectionState.CAST)
+                val countChildId = when {
+                    settings.parentsWatchingMode -> null
+                    globalStatus.activeChildId.isNotBlank() -> globalStatus.activeChildId
+                    tvConfirmedOn && curState.selectedChildId != "all" -> curState.selectedChildId
+                    tvConfirmedOn && profiles.size == 1 -> profiles.first().id
+                    else -> null
+                }
+                if (countChildId != null) {
+                    val childObj = profiles.firstOrNull { it.id == countChildId }
+                    if (childObj != null && !childObj.isManuallyLocked) {
+                        val mut = watchedMap.toMutableMap()
+                        mut[countChildId] = (mut[countChildId] ?: 0) + 1
+                        watchedMap = mut
+                        watchedFlushCounter++
+                        if (watchedFlushCounter >= 15) {
+                            watchedFlushCounter = 0
+                            db.saveTodayWatchedSeconds(watchedMap)
+                        }
+                    }
+                }
+                val childMap = childMapBase.mapValues { (cid, st) ->
+                    val lim = profiles.firstOrNull { it.id == cid }?.dailyLimitMinutes ?: 90
+                    st.copy(
+                        watchedSecondsToday = watchedMap[cid] ?: 0,
+                        dailyLimitMinutes = lim
+                    )
+                }
+
+                val curKey = when {
+                    globalStatus.isExtended -> "ext|${extUntil}|${globalStatus.activeChildId}|${globalStatus.activeKidName}"
+                    globalStatus.activeSlot != null -> "slot|${globalStatus.activeSlot.id}|${globalStatus.activeSlot.endTime}|${globalStatus.activeKidName}"
+                    else -> ""
+                }
+                if (curKey.isNotEmpty() && globalStatus.remainingSeconds > 0) {
+                    lastObservedActiveEndKey = curKey
+                    val warnMin = globalStatus.warningMinutesLeft
+                    if (warnMin != null) {
+                        val todayStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
+                        val warnKey = if (warnMin <= 1) "w1" else "wm"
+                        val warnStamp = "${curKey}_${todayStamp}_$warnKey"
+                        if (!db.hasStampFired("inapp_warn", warnStamp) &&
+                            ((settings.warnOneMinuteEnabled && warnMin == 1) || warnMin == settings.warnBeforeMinutes)
+                        ) {
+                            db.markStampFired("inapp_warn", warnStamp)
+                            FamilyNotifier.notifyWarning(
+                                context = getApplication(),
+                                kidName = globalStatus.activeKidName,
+                                minutesLeft = warnMin,
+                                chimeEnabled = settings.chimeEnabled
+                            )
+                            showToast("⏰ Còn $warnMin phút nữa hết giờ xem của ${globalStatus.activeKidName} rồi nhé!")
+                        }
+                    }
+                } else if (curKey.isEmpty() && lastObservedActiveEndKey.isNotEmpty()) {
+                    val finishedKey = lastObservedActiveEndKey
+                    lastObservedActiveEndKey = ""
+                    val parts = finishedKey.split('|')
+                    val finishedKid = parts.getOrNull(3).orEmpty().ifBlank { "Bé" }
+                    val finishedSlotId = if (parts.getOrNull(0) == "slot") parts.getOrNull(1).orEmpty() else ""
+                    val slot = slots.firstOrNull { it.id == finishedSlotId }
+                    if (parts.getOrNull(0) == "ext") db.clearExtension()
+                    val finishedChild = if (parts.getOrNull(0) == "ext") {
+                        profiles.firstOrNull { it.id == parts.getOrNull(2) }
+                    } else {
+                        profiles.firstOrNull { it.id == slot?.childId || it.name.equals(finishedKid, ignoreCase = true) }
+                    }
+                    if (finishedChild?.isManuallyLocked != true) {
+                        triggerTimeUpSequence(
+                            kidName = finishedKid,
+                            child = finishedChild,
+                            slot = slot,
+                            stamp = "live_$finishedKey",
+                            isManualLock = false
+                        )
+                    }
+                }
+
+                val pinSecLeft = ((curState.pinUnlockedUntilMillis - now) / 1000L).toInt().coerceAtLeast(0)
+                val pending = db.getPendingTimeUpEvent()
+                _uiState.update {
+                    it.copy(
+                        sleepTimersSeconds = timers,
+                        parentalLock = lock,
+                        childStatuses = childMap,
+                        dailyWatchedSeconds = watchedMap,
+                        activeSlotStatus = status,
+                        pendingTimeUpEvent = pending ?: it.pendingTimeUpEvent,
+                        pinSessionSecondsLeft = pinSecLeft,
+                        pinUnlockedUntilMillis = if (pinSecLeft > 0) it.pinUnlockedUntilMillis else 0L
+                    )
+                }
             }
         }
-        // Scheduler tick every 15s (exact matching date or weekly weekday+time)
+        // Legacy scheduler tick every 15s
         viewModelScope.launch(Dispatchers.IO) {
             while (true) {
                 delay(15_000L)
                 runDueSchedules()
-                if (db.getParentalLockState().isLockedNow) {
-                    remoteClients.forEach { (_, client) ->
-                        if (client.currentSnapshot.isOn == true) {
-                            try { client.sendKey(26) } catch (_: Exception) {}
-                        }
-                    }
-                }
             }
         }
     }
@@ -1443,6 +1662,489 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             appendLine("\n== NHẬT KÝ ==")
             logs.forEach { appendLine("${it.timeUtc} | ${it.action} | ${it.result}") }
         }
+    }
+
+    // ---- Family TV Timer Actions ----
+    fun selectChildFilter(childId: String) {
+        _uiState.update { it.copy(selectedChildId = childId) }
+    }
+
+    fun unlockParentSession() {
+        val until = System.currentTimeMillis() + 5 * 60_000L
+        _uiState.update { it.copy(pinUnlockedUntilMillis = until, pinSessionSecondsLeft = 300) }
+    }
+
+    fun lockParentSession() {
+        _uiState.update { it.copy(pinUnlockedUntilMillis = 0L, pinSessionSecondsLeft = 0) }
+        showToast("✓ Đã khóa lại khu vực ba mẹ")
+    }
+
+    fun isPinSessionUnlocked(): Boolean =
+        !_uiState.value.hasParentPin || System.currentTimeMillis() < _uiState.value.pinUnlockedUntilMillis
+
+    fun saveChildProfile(profile: ChildProfile) {
+        val cur = _uiState.value.childProfiles.toMutableList()
+        val idx = cur.indexOfFirst { it.id == profile.id }
+        val normalized = profile.copy(
+            name = profile.name.trim().ifEmpty { "Bé" }.take(30),
+            customMessage = profile.customMessage.trim().take(240)
+        )
+        if (idx >= 0) cur[idx] = normalized else cur.add(normalized)
+        db.saveChildProfiles(cur)
+
+        // Keep child's name synced in their viewing slots
+        val updatedSlots = _uiState.value.viewingSlots.map { s ->
+            if (s.childId == normalized.id) s.copy(kidName = normalized.name) else s
+        }
+        db.saveViewingSlots(updatedSlots)
+
+        _uiState.update { it.copy(childProfiles = cur, viewingSlots = updatedSlots) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã lưu hồ sơ bé ${normalized.name}")
+    }
+
+    fun deleteChildProfile(childId: String) {
+        val cur = _uiState.value.childProfiles.filter { it.id != childId }
+        val nextSlots = _uiState.value.viewingSlots.filter { it.childId != childId }
+        db.saveChildProfiles(cur)
+        db.saveViewingSlots(nextSlots)
+        val nextSel = if (_uiState.value.selectedChildId == childId) "all" else _uiState.value.selectedChildId
+        _uiState.update { it.copy(childProfiles = cur, viewingSlots = nextSlots, selectedChildId = nextSel) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã xóa hồ sơ bé")
+    }
+
+    fun toggleChildManualLock(childId: String, locked: Boolean) {
+        val cur = _uiState.value.childProfiles
+        val child = cur.firstOrNull { it.id == childId } ?: return
+        val wasWatching = _uiState.value.childStatuses[childId]?.isWatchingNow == true
+        val next = cur.map { if (it.id == childId) it.copy(isManuallyLocked = locked) else it }
+        db.saveChildProfiles(next)
+        _uiState.update { it.copy(childProfiles = next) }
+        if (locked) {
+            if (db.getExtensionChildId() == childId || db.getExtensionChildId().isEmpty()) {
+                db.clearExtension()
+            }
+            if (wasWatching) {
+                triggerTimeUpSequence(
+                    kidName = child.name,
+                    child = child,
+                    slot = null,
+                    stamp = "lock_${child.id}_${System.currentTimeMillis()}",
+                    isManualLock = true
+                )
+            } else {
+                showToast("✓ Đã khóa lịch xem của ${child.name}")
+            }
+        } else {
+            showToast("✓ Đã mở lại lịch xem cho ${child.name}")
+        }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+    }
+
+    fun copySchedulesFromChild(sourceChildId: String, targetChildId: String) {
+        val target = _uiState.value.childProfiles.firstOrNull { it.id == targetChildId } ?: return
+        val sourceSlots = _uiState.value.viewingSlots.filter { it.childId == sourceChildId }
+        if (sourceSlots.isEmpty()) {
+            showToast("Bé được chọn chưa có lịch nào để chép.")
+            return
+        }
+        val copied = sourceSlots.map { s ->
+            s.copy(
+                id = UUID.randomUUID().toString(),
+                childId = target.id,
+                kidName = target.name
+            )
+        }
+        val merged = (_uiState.value.viewingSlots + copied).sortedBy { it.startTime }
+        db.saveViewingSlots(merged)
+        _uiState.update { it.copy(viewingSlots = merged) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã sao chép ${copied.size} khung giờ cho ${target.name}")
+    }
+
+    private fun triggerTimeUpSequence(
+        kidName: String,
+        child: ChildProfile?,
+        slot: ViewingSlot?,
+        stamp: String,
+        isManualLock: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (db.hasStampFired("inapp_end", stamp)) return@launch
+            db.markStampFired("inapp_end", stamp)
+
+            val settings = db.getFamilySettings()
+            val slots = db.getViewingSlots()
+            val now = System.currentTimeMillis()
+            val scopedSlots = if (child != null) {
+                slots.filter { it.childId == child.id || it.kidName.equals(child.name, ignoreCase = true) }
+            } else slots
+            val nextPair = ViewingScheduleCalc.findNextSlot(scopedSlots, now + 60_000L)
+                ?: ViewingScheduleCalc.findNextSlot(slots, now + 60_000L)
+            val nextFriendly = nextPair?.let {
+                ViewingScheduleCalc.formatFriendlyDateTime(it.second, now)
+            }.orEmpty()
+
+            val customBody = slot?.customMessage?.ifBlank { null }
+                ?: child?.customMessage?.ifBlank { null }
+                ?: ""
+            val safeKid = kidName.trim().ifEmpty { child?.name ?: "bé" }
+            val bundle = ViewingScheduleCalc.buildFriendlyMessage(
+                kidName = safeKid,
+                nextTimeText = nextFriendly,
+                nowMillis = now,
+                isManualLock = isManualLock,
+                customBodyOverride = customBody
+            )
+
+            val tvNote = if (settings.autoPowerOff) {
+                ScheduleAlarmHelper.tryPowerOffDevices(
+                    getApplication(),
+                    db,
+                    slot?.targetDeviceIds.orEmpty()
+                )
+            } else {
+                "TV đang giữ nguyên để ba mẹ tự tắt."
+            }
+
+            val ttPair = FriendlyAppAndTimetable.nextRelevantTimetable(child, now)
+            val event = PendingTimeUpEvent(
+                stamp = stamp,
+                childId = child?.id.orEmpty(),
+                kidName = safeKid,
+                title = bundle.title,
+                message = bundle.body,
+                nextSlotText = bundle.nextText,
+                tvStatusNote = tvNote,
+                isManualLock = isManualLock,
+                timetableTitle = ttPair?.first.orEmpty(),
+                timetableSubjects = ttPair?.second.orEmpty()
+            )
+            db.setPendingTimeUpEvent(event)
+            _uiState.update { it.copy(pendingTimeUpEvent = event) }
+
+            FamilyNotifier.notifyTimeUp(
+                context = getApplication(),
+                title = bundle.title,
+                message = bundle.body,
+                nextSlotText = bundle.nextText,
+                chimeEnabled = settings.chimeEnabled
+            )
+            ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        }
+    }
+
+    fun saveViewingSlot(slot: ViewingSlot) {
+        val current = _uiState.value.viewingSlots.toMutableList()
+        val idx = current.indexOfFirst { it.id == slot.id }
+        val normalized = slot.copy(
+            kidName = slot.kidName.trim().ifEmpty { "Bé" }.take(30),
+            label = slot.label.trim().ifEmpty { "Giờ xem TV" }.take(50),
+            targetDeviceIds = if (slot.targetDeviceIds.isNotEmpty()) slot.targetDeviceIds else _uiState.value.prefs.selectedIds
+        )
+        if (idx >= 0) current[idx] = normalized else current.add(normalized)
+        val sorted = current.sortedBy { it.startTime }
+        db.saveViewingSlots(sorted)
+        _uiState.update { it.copy(viewingSlots = sorted) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã lưu lịch cho ${normalized.kidName}")
+    }
+
+    fun toggleViewingSlot(id: String, enabled: Boolean) {
+        val next = _uiState.value.viewingSlots.map { if (it.id == id) it.copy(enabled = enabled) else it }
+        db.saveViewingSlots(next)
+        _uiState.update { it.copy(viewingSlots = next) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+    }
+
+    fun deleteViewingSlot(id: String) {
+        val next = _uiState.value.viewingSlots.filter { it.id != id }
+        db.saveViewingSlots(next)
+        _uiState.update { it.copy(viewingSlots = next) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã xóa khung giờ")
+    }
+
+    fun addStarterTemplateForChild(child: ChildProfile, isWeekend: Boolean) {
+        val slot = if (isWeekend) {
+            ViewingSlot(
+                id = UUID.randomUUID().toString(),
+                childId = child.id,
+                kidName = child.name,
+                label = "Sáng cuối tuần",
+                startTime = "08:30",
+                endTime = "09:30",
+                days = "56",
+                enabled = true,
+                targetDeviceIds = _uiState.value.prefs.selectedIds
+            )
+        } else {
+            ViewingSlot(
+                id = UUID.randomUUID().toString(),
+                childId = child.id,
+                kidName = child.name,
+                label = "Chiều trong tuần",
+                startTime = "17:00",
+                endTime = "17:45",
+                days = "01234",
+                enabled = true,
+                targetDeviceIds = _uiState.value.prefs.selectedIds
+            )
+        }
+        saveViewingSlot(slot)
+    }
+
+    fun extendViewingTime(minutes: Int = 10, targetChildId: String? = null) {
+        val now = System.currentTimeMillis()
+        val cur = _uiState.value.activeSlotStatus
+        val profiles = _uiState.value.childProfiles
+        val chosenChildId = targetChildId
+            ?: _uiState.value.pendingTimeUpEvent?.childId?.ifBlank { null }
+            ?: cur.activeChildId.ifBlank { null }
+            ?: _uiState.value.selectedChildId.takeIf { it != "all" }
+            ?: profiles.firstOrNull()?.id.orEmpty()
+        val child = profiles.firstOrNull { it.id == chosenChildId }
+        val kidName = child?.name ?: cur.activeKidName.ifBlank {
+            _uiState.value.pendingTimeUpEvent?.kidName ?: "Bé"
+        }
+
+        // Clear manual lock if parent grants bonus time
+        if (child?.isManuallyLocked == true) {
+            val unlocked = profiles.map { if (it.id == child.id) it.copy(isManuallyLocked = false) else it }
+            db.saveChildProfiles(unlocked)
+            _uiState.update { it.copy(childProfiles = unlocked) }
+        }
+
+        val base = if (cur.isExtended || cur.activeSlot != null) {
+            now + cur.remainingSeconds * 1000L
+        } else {
+            now
+        }
+        val until = base + minutes * 60_000L
+        db.setExtension(untilMillis = until, startMillis = now, kidName = kidName, childId = chosenChildId)
+        db.clearPendingTimeUpEvent()
+        lastObservedActiveEndKey = "ext|$until|$chosenChildId|$kidName"
+        _uiState.update { it.copy(pendingTimeUpEvent = null) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã thưởng thêm $minutes phút cho $kidName nhé!")
+    }
+
+    fun finishViewingNow(targetChildId: String? = null) {
+        val profiles = _uiState.value.childProfiles
+        val cur = _uiState.value.activeSlotStatus
+        val child = if (!targetChildId.isNullOrBlank()) {
+            profiles.firstOrNull { it.id == targetChildId }
+        } else {
+            profiles.firstOrNull { it.id == cur.activeChildId }
+                ?: _uiState.value.selectedChildId.takeIf { it != "all" }?.let { id -> profiles.firstOrNull { it.id == id } }
+        }
+        val kidName = child?.name ?: cur.activeKidName.ifBlank { "Bé" }
+        db.clearExtension()
+        lastObservedActiveEndKey = ""
+        triggerTimeUpSequence(
+            kidName = kidName,
+            child = child,
+            slot = cur.activeSlot,
+            stamp = "manual_${System.currentTimeMillis()}",
+            isManualLock = true
+        )
+    }
+
+    fun dismissTimeUpEvent() {
+        db.clearPendingTimeUpEvent()
+        _uiState.update { it.copy(pendingTimeUpEvent = null) }
+    }
+
+    fun previewTimeUpScreen() {
+        val settings = _uiState.value.familySettings
+        val slots = _uiState.value.viewingSlots
+        val child = _uiState.value.childProfiles.firstOrNull()
+        val kidName = child?.name ?: slots.firstOrNull { it.enabled }?.kidName ?: "Bắp"
+        val now = System.currentTimeMillis()
+        val nextPair = ViewingScheduleCalc.findNextSlot(slots, now)
+        val nextFriendly = nextPair?.let {
+            ViewingScheduleCalc.formatFriendlyDateTime(it.second, now)
+        } ?: "17:00 chiều nay"
+
+        val bundle = ViewingScheduleCalc.buildFriendlyMessage(
+            kidName = kidName,
+            nextTimeText = nextFriendly,
+            nowMillis = now,
+            isManualLock = false,
+            customBodyOverride = child?.customMessage.orEmpty()
+        )
+        val ttPair = FriendlyAppAndTimetable.nextRelevantTimetable(child, now)
+        val previewEvent = PendingTimeUpEvent(
+            stamp = "preview_$now",
+            childId = child?.id.orEmpty(),
+            kidName = kidName,
+            title = bundle.title,
+            message = bundle.body,
+            nextSlotText = bundle.nextText,
+            tvStatusNote = "(Bản xem thử lời nhắn thân thiện)",
+            isManualLock = false,
+            timetableTitle = ttPair?.first.orEmpty(),
+            timetableSubjects = ttPair?.second.orEmpty()
+        )
+        _uiState.update { it.copy(pendingTimeUpEvent = previewEvent) }
+        if (settings.chimeEnabled) GentleChimePlayer.playSoftChime(isBedtime = true)
+    }
+
+    // ---- Parents Watching Mode, Quick Messages & Timetable Board ----
+    fun toggleParentsWatchingMode(enabled: Boolean) {
+        val next = _uiState.value.familySettings.copy(parentsWatchingMode = enabled)
+        db.saveFamilySettings(next)
+        _uiState.update { it.copy(familySettings = next) }
+        showToast(
+            if (enabled) "✓ Bố mẹ đang xem — tạm dừng tính giờ của bé"
+            else "✓ Đã tiếp tục tính giờ xem cho bé"
+        )
+    }
+
+    fun resetChildWatchedToday(childId: String) {
+        val next = _uiState.value.dailyWatchedSeconds.toMutableMap().apply { put(childId, 0) }
+        db.saveTodayWatchedSeconds(next)
+        _uiState.update { it.copy(dailyWatchedSeconds = next) }
+        showToast("✓ Đã đặt lại số phút xem hôm nay về 0")
+    }
+
+    fun sendQuickMessageToTv(rawMessage: String, targetChildId: String? = null) {
+        val msg = rawMessage.trim().take(160)
+        if (msg.isEmpty()) return
+        val profiles = _uiState.value.childProfiles
+        val child = if (!targetChildId.isNullOrBlank() && targetChildId != "all") {
+            profiles.firstOrNull { it.id == targetChildId }
+        } else {
+            profiles.firstOrNull { it.id == _uiState.value.activeSlotStatus.activeChildId }
+                ?: profiles.firstOrNull()
+        }
+        val kidName = child?.name ?: "bé"
+        val watchedSec = child?.let { _uiState.value.dailyWatchedSeconds[it.id] ?: 0 } ?: 0
+        val limitMin = child?.dailyLimitMinutes ?: 90
+        val fraction = if (limitMin > 0) (watchedSec / (limitMin * 60f)).coerceIn(0f, 1f) else 0f
+        val ttPair = FriendlyAppAndTimetable.nextRelevantTimetable(child)
+
+        val baseEvent = TvBoardEvent(
+            childName = kidName,
+            title = "Nhắn $kidName ơi!",
+            message = msg,
+            watchedSummary = if (child != null) FriendlyAppAndTimetable.formatWatchedVsLimit(watchedSec, limitMin) else "",
+            progressFraction = fraction,
+            timetableTitle = ttPair?.first.orEmpty(),
+            timetableSubjects = ttPair?.second.orEmpty(),
+            castNote = "Đang gửi lên tivi gia đình…",
+            isTimetableBoard = false,
+            accentColorHex = child?.accentColorHex ?: "#FF9F68"
+        )
+        _uiState.update { it.copy(activeTvBoardEvent = baseEvent) }
+        if (_uiState.value.familySettings.chimeEnabled) {
+            GentleChimePlayer.playSoftChime(isBedtime = false)
+        }
+        castBoardToFamilyTvAsync(baseEvent)
+    }
+
+    fun showTimetableBoardOnTv(child: ChildProfile) {
+        val watchedSec = _uiState.value.dailyWatchedSeconds[child.id] ?: 0
+        val limitMin = child.dailyLimitMinutes
+        val fraction = if (limitMin > 0) (watchedSec / (limitMin * 60f)).coerceIn(0f, 1f) else 0f
+        val baseEvent = TvBoardEvent(
+            childName = child.name,
+            title = "Thời khóa biểu của ${child.name}",
+            message = "",
+            watchedSummary = FriendlyAppAndTimetable.formatWatchedVsLimit(watchedSec, limitMin),
+            progressFraction = fraction,
+            castNote = "Đang chuẩn bị chiếu lên tivi…",
+            isTimetableBoard = true,
+            timetableMap = child.timetable,
+            accentColorHex = child.accentColorHex
+        )
+        _uiState.update { it.copy(activeTvBoardEvent = baseEvent) }
+        castBoardToFamilyTvAsync(baseEvent)
+    }
+
+    private fun castBoardToFamilyTvAsync(event: TvBoardEvent) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val selected = _uiState.value.devices.firstOrNull { it.id in _uiState.value.prefs.selectedIds }
+                ?: _uiState.value.devices.firstOrNull()
+            val castDevice = selected?.takeIf {
+                it.mode == DeviceMode.CAST || it.mode == DeviceMode.REMOTE
+            }
+            val localIp = LanUtils.getPrimaryLocalIp()
+            val castNote = if (castDevice != null && !localIp.isNullOrBlank()) {
+                try {
+                    val pngBytes = TvBoardCardRenderer.renderPngBytes(getApplication(), event)
+                    val port = mediaServer.ensureStarted()
+                    val token = mediaServer.registerPngBytes(pngBytes)
+                    val url = "http://$localIp:$port/media/$token"
+                    val castPort = if (castDevice.mode == DeviceMode.CAST) castDevice.port else 8009
+                    CastMediaClient.castMedia(
+                        ip = castDevice.ip,
+                        port = castPort,
+                        mediaUrl = url,
+                        mimeType = "image/png",
+                        title = event.title
+                    )
+                    "Đã chiếu lên ${castDevice.name} ✨"
+                } catch (_: Exception) {
+                    "Đã mở trên điện thoại (TV hiện chưa sẵn sàng nhận ảnh)"
+                }
+            } else {
+                "Đã hiển thị trên điện thoại (chọn TV ở Cài đặt để chiếu lên màn hình lớn)"
+            }
+            _uiState.update { cur ->
+                val active = cur.activeTvBoardEvent
+                if (active != null && active.title == event.title && active.message == event.message) {
+                    cur.copy(activeTvBoardEvent = active.copy(castNote = castNote))
+                } else cur
+            }
+        }
+    }
+
+    fun dismissTvBoard() {
+        _uiState.update { it.copy(activeTvBoardEvent = null) }
+    }
+
+    fun saveFamilySettings(settings: FamilyTimerSettings) {
+        db.saveFamilySettings(settings)
+        _uiState.update { it.copy(familySettings = settings) }
+        ScheduleAlarmHelper.scheduleNextAlarm(getApplication())
+        showToast("✓ Đã lưu cài đặt gia đình")
+    }
+
+    fun testGentleChime(isBedtime: Boolean = true) {
+        GentleChimePlayer.playSoftChime(isBedtime = isBedtime)
+    }
+
+    fun verifyParentPin(pin: String): Result<Boolean> {
+        val r = db.verifyParentPin(pin)
+        if (r.isSuccess) unlockParentSession()
+        return r
+    }
+
+    fun setOrChangeParentPin(oldPin: String?, newPin: String): Result<Unit> {
+        val r = db.setOrChangeParentPin(oldPin, newPin)
+        if (r.isSuccess) {
+            _uiState.update { it.copy(hasParentPin = true) }
+            unlockParentSession()
+            showToast("✓ Đã cập nhật mã PIN cha mẹ")
+        }
+        return r
+    }
+
+    fun clearParentPin(currentPin: String): Result<Unit> {
+        val r = db.clearParentPin(currentPin)
+        if (r.isSuccess) {
+            _uiState.update { it.copy(hasParentPin = false, pinUnlockedUntilMillis = 0L, pinSessionSecondsLeft = 0) }
+            showToast("✓ Đã tắt mã PIN cha mẹ")
+        }
+        return r
+    }
+
+    fun selectPrimaryDevice(id: Int) {
+        selectIds(listOf(id), enableGroupMode = false)
+        viewModelScope.launch { connectDeviceInternal(id, force = false, silent = true) }
+        showToast("✓ Đã chọn TV gia đình")
     }
 
     override fun onCleared() {

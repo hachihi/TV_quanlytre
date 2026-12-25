@@ -282,15 +282,15 @@ fun PairingPinDialog(
                 Text(
                     text = Strings.t(
                         lang,
-                        "Nhập mã 6 ký tự (0–9, A–F) hiển thị trên TV. Còn lại: ${secondsLeft}s",
-                        "Enter the 6-character code (0–9, A–F) shown on TV. Time left: ${secondsLeft}s"
+                        "Nhập mã 6 ký tự đang hiện trên màn hình TV nhé. Còn lại: ${secondsLeft}s",
+                        "Enter the 6-character code shown on TV. Time left: ${secondsLeft}s"
                     ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { if (it.length <= 6) pin = it.uppercase() },
-                    label = { Text("PIN (6 hex)") },
+                    label = { Text(Strings.t(lang, "Mã hiển thị trên TV", "Code on TV")) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMono),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),

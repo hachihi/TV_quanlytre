@@ -9,6 +9,8 @@ import com.hachihi.remote.brands.BrandResult
 import com.hachihi.remote.brands.BrandSessions
 import com.hachihi.remote.data.DeviceMode
 import com.hachihi.remote.data.LocalDatabase
+import com.hachihi.remote.data.PendingTimeUpEvent
+import com.hachihi.remote.data.ViewingSlot
 import com.hachihi.remote.network.AndroidTvRemoteClient
 import com.hachihi.remote.network.TclLegacyDriver
 import kotlinx.coroutines.CoroutineScope
@@ -21,33 +23,73 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Schedules background TV automation via AlarmManager (setAndAllowWhileIdle) so schedules
- * fire even when the screen is off without requiring restricted SCHEDULE_EXACT_ALARM permission.
+ * Schedules background family TV timers & warnings via AlarmManager (setAndAllowWhileIdle)
+ * so schedules fire reliably even when the phone screen is locked, without requiring restricted
+ * SCHEDULE_EXACT_ALARM permission.
  */
 object ScheduleAlarmHelper {
     private const val REQUEST_CODE = 24701
+    private const val EXTRA_EVENT_TYPE = "event_type"
+    private const val EXTRA_KID_NAME = "kid_name"
+    private const val EXTRA_STAMP = "stamp"
+    private const val EXTRA_MINUTES_LEFT = "minutes_left"
+    private const val EXTRA_SLOT_ID = "slot_id"
 
     fun scheduleNextAlarm(context: Context) {
         val db = LocalDatabase(context)
-        val schedules = db.getSchedules()
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val pending = PendingIntent.getBroadcast(
-            context,
-            REQUEST_CODE,
-            Intent(context, ScheduleReceiver::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        am.cancel(pending)
+        val now = System.currentTimeMillis()
 
-        val nextMillis = schedules.mapNotNull { computeNextTriggerMillis(it.time, it.days, it.date) }.minOrNull()
-            ?: return
+        val slots = db.getViewingSlots()
+        val settings = db.getFamilySettings()
+        val extUntil = db.getExtensionUntilMillis()
+        val extKid = db.getExtensionKidName()
+        val lockedIds = db.getChildProfiles().filter { it.isManuallyLocked }.map { it.id }.toSet()
+        val nextFamily = ViewingScheduleCalc.computeNextAlarm(
+            slots = slots,
+            settings = settings,
+            nowMillis = now,
+            extensionUntilMillis = extUntil,
+            extensionKidName = extKid,
+            lockedChildIds = lockedIds
+        )
+
+        val legacyNext = db.getSchedules()
+            .mapNotNull { computeLegacyTriggerMillis(it.time, it.days, it.date) }
+            .minOrNull()
+
+        val chosenMs = listOfNotNull(nextFamily?.triggerAtMillis, legacyNext).minOrNull()
+        val pendingIntent = buildPendingIntent(
+            context,
+            if (nextFamily != null && (legacyNext == null || nextFamily.triggerAtMillis <= legacyNext)) nextFamily else null
+        )
+        am.cancel(pendingIntent)
+        if (chosenMs == null) return
 
         runCatching {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextMillis, pending)
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, chosenMs, pendingIntent)
         }
     }
 
-    private fun computeNextTriggerMillis(timeHhMm: String, days: String, dateStr: String): Long? {
+    private fun buildPendingIntent(context: Context, event: NextFamilyAlarm?): PendingIntent {
+        val intent = Intent(context, ScheduleReceiver::class.java).apply {
+            if (event != null) {
+                putExtra(EXTRA_EVENT_TYPE, event.type.name)
+                putExtra(EXTRA_KID_NAME, event.kidName)
+                putExtra(EXTRA_STAMP, event.stamp)
+                putExtra(EXTRA_MINUTES_LEFT, event.minutesLeft)
+                putExtra(EXTRA_SLOT_ID, event.slot?.id.orEmpty())
+            }
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun computeLegacyTriggerMillis(timeHhMm: String, days: String, dateStr: String): Long? {
         val parts = timeHhMm.take(5).split(":")
         if (parts.size != 2) return null
         val hour = parts[0].toIntOrNull() ?: return null
@@ -69,29 +111,181 @@ object ScheduleAlarmHelper {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            val dow = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Mon=0..Sun=6
+            val dow = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7
             if (dow.toString() in days && cal.timeInMillis > now + 5_000L) {
                 return cal.timeInMillis
             }
         }
         return null
     }
+
+    /** Safely attempts to power off given TV device IDs. Never throws if TV is offline or unreachable. */
+    suspend fun tryPowerOffDevices(context: Context, db: LocalDatabase, deviceIds: List<Int>): String {
+        val allDevices = db.getDevices()
+        val targets = if (deviceIds.isNotEmpty()) {
+            allDevices.filter { it.id in deviceIds }
+        } else {
+            val savedSel = db.loadPreferences().selectedIds
+            allDevices.filter { it.id in savedSel }.ifEmpty { allDevices.take(1) }
+        }
+        if (targets.isEmpty()) return "Chưa chọn TV gia đình — lời nhắn đã hiện trên điện thoại."
+
+        var anyOk = false
+        for (dev in targets) {
+            if (dev.mode == DeviceMode.CAST) continue
+            runCatching {
+                when {
+                    dev.mode == DeviceMode.TCL -> {
+                        TclLegacyDriver.sendMappedKey(dev.ip, dev.port, "POWER")
+                        anyOk = true
+                    }
+                    BrandSessions.brandOf(dev.mode) != null -> {
+                        val sessions = BrandSessions(context)
+                        try {
+                            val c = sessions.ensure(dev.id, dev.ip, BrandSessions.brandOf(dev.mode)!!)
+                            if (c is BrandResult.Ok) {
+                                sessions.send(dev.id, "POWER")
+                                anyOk = true
+                            }
+                        } finally {
+                            sessions.closeAll()
+                        }
+                    }
+                    dev.mode == DeviceMode.REMOTE -> {
+                        val client = AndroidTvRemoteClient(context, dev.ip, dev.port) {}
+                        try {
+                            client.connect()
+                            if (client.currentSnapshot.isOn != false) {
+                                client.sendKey(26)
+                            }
+                            anyOk = true
+                        } finally {
+                            client.disconnect()
+                        }
+                    }
+                }
+            }
+        }
+        return if (anyOk) {
+            "Đã gửi lời chúc ngủ ngon đến TV rồi!"
+        } else {
+            "TV đang tắt hoặc chưa kết nối Wi-Fi, mình vẫn báo nhẹ trên điện thoại nhé."
+        }
+    }
 }
 
 class ScheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pendingResult = goAsync()
+        val appCtx = context.applicationContext
+        val eventType = intent.getStringExtra("event_type")
+        val kidName = intent.getStringExtra("kid_name").orEmpty().ifBlank { "Bé" }
+        val stamp = intent.getStringExtra("stamp").orEmpty()
+        val minutesLeft = intent.getIntExtra("minutes_left", 0)
+        val slotId = intent.getStringExtra("slot_id").orEmpty()
+
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                executeDueSchedules(context.applicationContext)
+                handleFamilyAlarm(appCtx, eventType, kidName, stamp, minutesLeft, slotId)
+                executeDueLegacySchedules(appCtx)
             } finally {
-                ScheduleAlarmHelper.scheduleNextAlarm(context.applicationContext)
+                ScheduleAlarmHelper.scheduleNextAlarm(appCtx)
                 pendingResult.finish()
             }
         }
     }
 
-    private suspend fun executeDueSchedules(context: Context) {
+    private suspend fun handleFamilyAlarm(
+        context: Context,
+        eventType: String?,
+        kidName: String,
+        stamp: String,
+        minutesLeft: Int,
+        slotId: String
+    ) {
+        if (eventType.isNullOrBlank() || stamp.isBlank()) return
+        val db = LocalDatabase(context)
+        val settings = db.getFamilySettings()
+        val slots = db.getViewingSlots()
+        val slot: ViewingSlot? = slots.firstOrNull { it.id == slotId }
+
+        when (eventType) {
+            FamilyAlarmType.WARN_MAIN.name, FamilyAlarmType.WARN_ONE_MIN.name -> {
+                if (db.hasStampFired("warn", stamp)) return
+                db.markStampFired("warn", stamp)
+                FamilyNotifier.notifyWarning(
+                    context = context,
+                    kidName = kidName,
+                    minutesLeft = minutesLeft.coerceAtLeast(1),
+                    chimeEnabled = settings.chimeEnabled
+                )
+            }
+            FamilyAlarmType.END.name -> {
+                if (db.hasStampFired("end", stamp)) return
+                db.markStampFired("end", stamp)
+
+                val now = System.currentTimeMillis()
+                if (stamp.startsWith("ext_")) {
+                    db.clearExtension()
+                }
+
+                val children = db.getChildProfiles()
+                val child = slot?.let { s ->
+                    children.firstOrNull { it.id == s.childId || it.name.equals(s.kidName, ignoreCase = true) }
+                } ?: children.firstOrNull { it.name.equals(kidName, ignoreCase = true) }
+
+                val scopedSlots = if (child != null) {
+                    slots.filter { it.childId == child.id || it.kidName.equals(child.name, ignoreCase = true) }
+                } else slots
+
+                val nextPair = ViewingScheduleCalc.findNextSlot(scopedSlots, now + 60_000L)
+                    ?: ViewingScheduleCalc.findNextSlot(slots, now + 60_000L)
+                val nextFriendly = nextPair?.let {
+                    ViewingScheduleCalc.formatFriendlyDateTime(it.second, now)
+                }.orEmpty()
+
+                val customOverride = slot?.customMessage?.ifBlank { null }
+                    ?: child?.customMessage?.ifBlank { null }
+                    ?: ""
+                val bundle = ViewingScheduleCalc.buildFriendlyMessage(
+                    kidName = kidName,
+                    nextTimeText = nextFriendly,
+                    nowMillis = now,
+                    isManualLock = false,
+                    customBodyOverride = customOverride
+                )
+
+                val tvNote = if (settings.autoPowerOff) {
+                    ScheduleAlarmHelper.tryPowerOffDevices(context, db, slot?.targetDeviceIds.orEmpty())
+                } else {
+                    "Ba mẹ đang để chế độ tự tắt TV bằng tay."
+                }
+
+                db.setPendingTimeUpEvent(
+                    PendingTimeUpEvent(
+                        stamp = stamp,
+                        childId = child?.id.orEmpty(),
+                        kidName = kidName,
+                        title = bundle.title,
+                        message = bundle.body,
+                        nextSlotText = bundle.nextText,
+                        tvStatusNote = tvNote,
+                        isManualLock = false
+                    )
+                )
+
+                FamilyNotifier.notifyTimeUp(
+                    context = context,
+                    title = bundle.title,
+                    message = bundle.body,
+                    nextSlotText = bundle.nextText,
+                    chimeEnabled = settings.chimeEnabled
+                )
+            }
+        }
+    }
+
+    private suspend fun executeDueLegacySchedules(context: Context) {
         val db = LocalDatabase(context)
         val cal = Calendar.getInstance()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())

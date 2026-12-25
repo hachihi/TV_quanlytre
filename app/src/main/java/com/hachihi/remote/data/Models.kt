@@ -234,7 +234,7 @@ data class CommandFeedback(
 
 data class AppPreferences(
     val lang: AppLang = AppLang.VI,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DAY,
     val remoteSkin: RemoteSkin = RemoteSkin.BLACK,
     val remoteLayout: RemoteLayout = RemoteLayout.AUTO,
     val touchpadMode: Boolean = false,
@@ -245,6 +245,130 @@ data class AppPreferences(
     val repeatQueue: Boolean = false
 )
 
-
 /** Trạng thái gửi lệnh gần nhất, hiển thị bằng đèn LED trên remote. */
 enum class SendStatus { IDLE, SENDING, OK, FAIL }
+
+/** Hồ sơ từng bé trong gia đình với avatar, màu pastel, hạn mức ngày, thời khóa biểu và lời nhắn riêng. */
+data class ChildProfile(
+    val id: String,
+    val name: String,
+    val avatarId: String = "bunny",
+    val accentColorHex: String = "#FF9F68",
+    val isManuallyLocked: Boolean = false,
+    val customMessage: String = "",
+    val dailyLimitMinutes: Int = 90,
+    val timetable: Map<Int, String> = emptyMap() // 0=T2..6=CN -> môn học
+) {
+    companion object {
+        val AVATAR_IDS = listOf("bunny", "bear", "cat", "chick", "fox", "panda", "star", "heart")
+        val ACCENT_HEX_OPTIONS = listOf(
+            "#FF9F68", // Cam đào
+            "#7BC47F", // Xanh bơ dịu
+            "#7A86CB", // Xanh tím pastel
+            "#FFD166", // Vàng mật ong
+            "#F2A6B8", // Hồng phấn
+            "#78B7D0"  // Xanh da trời dịu
+        )
+        val DAILY_LIMIT_PRESETS = listOf(30, 45, 60, 90, 120, 150, 180)
+    }
+}
+
+/** Khung giờ xem TV thân thiện dành cho bé theo ngày trong tuần. */
+data class ViewingSlot(
+    val id: String,
+    val childId: String = "",
+    val kidName: String,
+    val label: String,
+    val startTime: String, // "HH:mm"
+    val endTime: String,   // "HH:mm"
+    val days: String,      // "0123456" (Mon=0..Sun=6)
+    val enabled: Boolean = true,
+    val customMessage: String = "",
+    val targetDeviceIds: List<Int> = emptyList()
+)
+
+/** Cài đặt chung của gia đình cho nhắc nhở và lời nhắn thân thiện. */
+data class FamilyTimerSettings(
+    val warnBeforeMinutes: Int = 5,
+    val warnOneMinuteEnabled: Boolean = true,
+    val chimeEnabled: Boolean = true,
+    val autoPowerOff: Boolean = true,
+    val messageTemplate: String = DEFAULT_MESSAGE_TEMPLATE,
+    val nextSlotTemplate: String = DEFAULT_NEXT_SLOT_TEMPLATE,
+    val parentsWatchingMode: Boolean = false
+) {
+    companion object {
+        const val DEFAULT_MESSAGE_TEMPLATE =
+            "Tivi cũng cần đi ngủ để nạp năng lượng đấy, {ten_be} đi chơi đồ chơi hoặc đọc sách thôi!"
+        const val DEFAULT_NEXT_SLOT_TEMPLATE =
+            "Hẹn gặp lại lúc {gio_tiep} nhé!"
+        val QUICK_MESSAGES = listOf(
+            "Đến giờ ăn cơm rồi con ơi!",
+            "Đến giờ học bài rồi nhé!",
+            "Nhớ uống một cốc nước nha!",
+            "Rửa tay sạch sẽ trước khi ăn!",
+            "Chào tạm biệt tivi đi ngủ nhé!"
+        )
+    }
+}
+
+/** Sự kiện hết giờ đang chờ hiển thị trên màn hình gia đình. */
+data class PendingTimeUpEvent(
+    val stamp: String,
+    val childId: String = "",
+    val kidName: String,
+    val title: String,
+    val message: String,
+    val nextSlotText: String,
+    val tvStatusNote: String = "",
+    val isManualLock: Boolean = false,
+    val timetableTitle: String = "",
+    val timetableSubjects: String = ""
+)
+
+/** Bảng xem nhanh lời nhắn hoặc Thời khóa biểu gửi lên TV / xem trên điện thoại. */
+data class TvBoardEvent(
+    val childName: String,
+    val title: String,
+    val message: String,
+    val watchedSummary: String = "",
+    val progressFraction: Float = 0f,
+    val timetableTitle: String = "",
+    val timetableSubjects: String = "",
+    val castNote: String = "",
+    val isTimetableBoard: Boolean = false,
+    val timetableMap: Map<Int, String> = emptyMap(),
+    val accentColorHex: String = "#FF9F68"
+)
+
+/** Trạng thái trực tiếp của từng bé để hiển thị trên danh sách Kids Profiles. */
+data class ChildLiveStatus(
+    val childId: String,
+    val isWatchingNow: Boolean = false,
+    val isLocked: Boolean = false,
+    val remainingMinutes: Int = 0,
+    val warningMinutesLeft: Int? = null,
+    val nextSlotFriendlyWhen: String = "",
+    val summaryText: String = "",
+    val watchedSecondsToday: Int = 0,
+    val dailyLimitMinutes: Int = 90
+)
+
+/** Trạng thái khung giờ đang xem & khung giờ tiếp theo (cập nhật mỗi giây). */
+data class ActiveSlotStatus(
+    val activeSlot: ViewingSlot? = null,
+    val activeChildId: String = "",
+    val isExtended: Boolean = false,
+    val isLocked: Boolean = false,
+    val activeKidName: String = "",
+    val activeLabel: String = "",
+    val remainingSeconds: Int = 0,
+    val totalSeconds: Int = 0,
+    val warningMinutesLeft: Int? = null,
+    val nextSlot: ViewingSlot? = null,
+    val nextSlotLabel: String = "",
+    val nextSlotFriendlyWhen: String = ""
+)
+
+
+

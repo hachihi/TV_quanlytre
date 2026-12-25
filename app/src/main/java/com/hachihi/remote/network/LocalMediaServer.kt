@@ -53,6 +53,12 @@ class LocalMediaServer(private val context: Context) {
         return token
     }
 
+    fun registerPngBytes(bytes: ByteArray): String {
+        val token = randomToken() + ".png"
+        entries[token] = ServedEntry(Uri.EMPTY, "image/png", isVttBytes = bytes)
+        return token
+    }
+
     fun clear() {
         entries.clear()
     }
